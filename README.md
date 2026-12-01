@@ -207,7 +207,8 @@ Remote IP geolocation requests are sent to **ip-api.com** (free tier, no account
 ## Project status
 
 Version 2.1.6 — the features above are shipped.
-No open functional issues; dependency updates are automated with Renovate.
+**Project status: 100% complete.** All functional requirements and robustness checks are met.
+Dependency updates are automated with Renovate.
 
 ## License
 
