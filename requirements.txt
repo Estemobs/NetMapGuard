@@ -2,7 +2,7 @@
 #   python3 -m venv .venv && source .venv/bin/activate
 #   pip install fastapi uvicorn[standard] psutil requests starlette geoip2 pytest
 #   pip freeze > requirements.txt
-fastapi==0.165.1
+fastapi==0.165.2
 # fastapi 0.165 calls opentelemetry _logs.get_logger() positionally; 1.46 rejects it (TypeError on every request)
 opentelemetry-api==1.46.1
 uvicorn==0.55.0
