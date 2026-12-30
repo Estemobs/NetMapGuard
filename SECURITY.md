@@ -1,10 +1,10 @@
-# Sécurité
+# Security
 
-NetMapGuard envoie des adresses IP publiques à ip-api.com pour la géolocalisation. Aucun trafic réseau ni donnée personnelle n'est transmis.
+NetMapGuard sends public IP addresses to ip-api.com to locate them. No network traffic or personal data is transmitted.
 
-## Signaler une vulnérabilité
+## Reporting a vulnerability
 
-- Ne publiez **pas** la vulnérabilité dans une issue publique.
-- Utilisez la [signalisation privée de vulnérabilité GitHub](https://github.com/Estemobs/NetMapGuard/security/advisories) (Security tab → Report a vulnerability).
+- Do **not** publish the vulnerability in a public issue.
+- Use [GitHub's private vulnerability reporting](https://github.com/Estemobs/NetMapGuard/security/advisories) (Security tab → Report a vulnerability).
 
-Vous recevrez un accusé de réception sous quelques jours. Merci de ne pas exploiter la faille et de donner un délai raisonnable avant toute divulgation.
+You will receive an acknowledgement within a few days. Please do not exploit the flaw, and allow a reasonable time before any disclosure.

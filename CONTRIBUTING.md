@@ -1,8 +1,8 @@
-# Contribution
+# Contributing
 
-Merci de vouloir contribuer à NetMapGuard !
+Thank you for wanting to contribute to NetMapGuard!
 
-## Développement
+## Development
 
 ```bash
 python3 -m venv .venv && source .venv/bin/activate
@@ -10,21 +10,21 @@ pip install -r requirements.txt
 python main.py
 ```
 
-## Vérifications avant PR
+## Checks before a PR
 
 ```bash
 pytest tests/ -v
 ```
 
-## Build d'un exécutable
+## Building an executable
 
 ```bash
 pip install pyinstaller
 pyinstaller netmapguard.spec
 ```
 
-Un tag `vX.Y.Z` déclenche la CI qui compile les binaires Windows/macOS/Linux et publie la release.
+A `vX.Y.Z` tag starts the CI, which builds the Windows/macOS/Linux binaries and publishes the release.
 
-## Licence
+## License
 
 This project is licensed under the MIT License.
