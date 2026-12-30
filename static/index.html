@@ -194,13 +194,18 @@ map.getContainer().style.filter = 'invert(100%) hue-rotate(180deg) brightness(0.
 // ── State ─────────────────────────────────────────────────────────────────
 let localGeo   = null;
 let localMarker = null;
-let paused     = false;
 
-// Map: connId -> { data, line, srcMarker, dstMarker, lastSeen, fading }
+// Connections open right now, as told by the server: connId -> data
+const connections = new Map();
+// Copy made by the Pause button: what the page shows until Resume
+let frozen = null;
+// Connections hidden with the Clear button until they close
+const cleared = new Set();
+
+// What is drawn: connId -> { data, line, dstMarker, lastSeen, fadingSince }
 const connLayers = new Map();
 
-const FADE_AFTER_MS  = 5000;   // start fading if not refreshed within 5 s
-const REMOVE_AFTER_MS = 8000;  // remove layer after 8 s of absence
+const FADE_MS = 3000;  // time a closed connection takes to disappear
 
 // ── Filters ───────────────────────────────────────────────────────────────
 function matchesFilter(conn) {
@@ -261,29 +266,22 @@ function popupContent(conn) {
           Process: <b style="color:#3fb950">${conn.process || '—'}</b>`;
 }
 
-// ── Render a connection ───────────────────────────────────────────────────
-function addOrRefreshConn(conn) {
-  if (!localGeo) return;
-  if (!conn.geo) return;
-  if (!matchesFilter(conn)) return;
-
-  const now = Date.now();
-  const id  = conn.id;
-
-  if (connLayers.has(id)) {
-    const layer = connLayers.get(id);
-    layer.lastSeen = now;
+// ── Render the connections ────────────────────────────────────────────────
+function drawConn(conn) {
+  const color = riskColor(conn);
+  const layer = connLayers.get(conn.id);
+  if (layer) {
     layer.data = conn;
-    layer.fading = false;
-    // Restore opacity if it was fading
-    layer.line.setStyle({ opacity: 0.85, color: riskColor(conn) });
-    if (layer.dstMarker) layer.dstMarker.setOpacity(1);
+    if (layer.fadingSince) {
+      layer.fadingSince = 0;
+      layer.line.setStyle({ opacity: 0.85 });
+      layer.dstMarker.setOpacity(1);
+    }
     return;
   }
 
   const src = [localGeo.lat, localGeo.lon];
   const dst = [conn.geo.lat, conn.geo.lon];
-  const color = riskColor(conn);
 
   // Animated dashed polyline
   const line = L.polyline([src, dst], {
@@ -296,40 +294,50 @@ function addOrRefreshConn(conn) {
 
   // Destination marker
   const dstMarker = L.marker(dst, { icon: makeRemoteIcon(color) })
-    .bindPopup(popupContent(conn))
+    .bindPopup(() => popupContent(connLayers.get(conn.id).data))
     .addTo(map);
 
-  connLayers.set(id, { data: conn, line, dstMarker, lastSeen: now, fading: false });
+  connLayers.set(conn.id, { data: conn, line, dstMarker, lastSeen: Date.now(), fadingSince: 0 });
 }
 
 function removeConn(id) {
-  if (!connLayers.has(id)) return;
   const layer = connLayers.get(id);
-  try { map.removeLayer(layer.line); } catch (_) {}
-  try { map.removeLayer(layer.dstMarker); } catch (_) {}
+  if (!layer) return;
+  map.removeLayer(layer.line);
+  map.removeLayer(layer.dstMarker);
   connLayers.delete(id);
 }
 
-function clearAll() {
-  connLayers.forEach((_, id) => removeConn(id));
+// Brings the map in line with the open connections, the filters and the Clear button.
+function render() {
+  const open = frozen || connections;
+  if (localGeo) {
+    open.forEach((conn, id) => {
+      if (conn.geo && !cleared.has(id) && matchesFilter(conn)) drawConn(conn);
+    });
+  }
+  connLayers.forEach((layer, id) => {
+    if (cleared.has(id) || !matchesFilter(layer.data)) removeConn(id);
+    else if (!open.has(id) && !layer.fadingSince) layer.fadingSince = Date.now();
+  });
   renderPanel();
 }
 
 // ── Fading ticker ────────────────────────────────────────────────────────
 setInterval(() => {
-  const now = Date.now();
+  let changed = false;
   connLayers.forEach((layer, id) => {
-    const age = now - layer.lastSeen;
-    if (age > REMOVE_AFTER_MS) {
+    if (!layer.fadingSince) return;
+    changed = true;
+    const left = 1 - (Date.now() - layer.fadingSince) / FADE_MS;
+    if (left <= 0) {
       removeConn(id);
-    } else if (age > FADE_AFTER_MS) {
-      const opacity = 0.85 * (1 - (age - FADE_AFTER_MS) / (REMOVE_AFTER_MS - FADE_AFTER_MS));
-      layer.fading = true;
-      layer.line.setStyle({ opacity: Math.max(0.05, opacity) });
-      if (layer.dstMarker) layer.dstMarker.setOpacity(Math.max(0.05, opacity));
+      return;
     }
+    layer.line.setStyle({ opacity: 0.85 * left });
+    layer.dstMarker.setOpacity(left);
   });
-  renderPanel();
+  if (changed) renderPanel();
 }, 500);
 
 // ── Side panel ────────────────────────────────────────────────────────────
@@ -343,7 +351,7 @@ function renderPanel() {
     const c = layer.data;
     const g = c.geo || {};
     const div = document.createElement('div');
-    div.className = 'conn-item' + (layer.fading ? ' fading' : '');
+    div.className = 'conn-item' + (layer.fadingSince ? ' fading' : '');
     div.innerHTML = `
       <div class="conn-ip">${c.remote_ip}</div>
       <div class="conn-geo">${g.city || ''}${g.city && g.country ? ', ' : ''}${g.country || ''}</div>
@@ -386,7 +394,6 @@ function connect() {
   });
 
   ws.addEventListener('message', ({ data }) => {
-    if (paused) return;
     try {
       const msg = JSON.parse(data);
       handleMessage(msg);
@@ -402,55 +409,45 @@ function handleMessage(msg) {
     return;
   }
 
-  if (msg.type === 'local' || (msg.local && msg.type === 'delta')) {
-    // Update local marker
-    const loc = msg.local;
-    if (loc && loc.lat != null && !(loc.lat === 0 && loc.lon === 0)) {
-      localGeo = loc;
-      if (localMarker) map.removeLayer(localMarker);
-      localMarker = L.marker([loc.lat, loc.lon], { icon: makeLocalIcon() })
-        .bindPopup(`<b>Your machine</b><br/>IP: ${loc.ip}<br/>${loc.city || ''}, ${loc.country || ''}`)
-        .addTo(map);
-    }
+  // Update local marker
+  const loc = msg.local;
+  if (loc && loc.lat != null && !(loc.lat === 0 && loc.lon === 0)) {
+    localGeo = loc;
+    if (localMarker) map.removeLayer(localMarker);
+    localMarker = L.marker([loc.lat, loc.lon], { icon: makeLocalIcon() })
+      .bindPopup(`<b>Your machine</b><br/>IP: ${loc.ip}<br/>${loc.city || ''}, ${loc.country || ''}`)
+      .addTo(map);
   }
 
-  if (msg.type === 'delta') {
-    (msg.added || []).forEach(conn => addOrRefreshConn(conn));
-    (msg.removed || []).forEach(id => {
-      // Mark as fading instead of immediate removal (fading ticker handles actual removal)
-      if (connLayers.has(id)) {
-        connLayers.get(id).lastSeen = Date.now() - FADE_AFTER_MS;
-      }
-    });
+  if (msg.type === 'snapshot') {
+    connections.clear();
+    msg.connections.forEach(conn => connections.set(conn.id, conn));
+  } else if (msg.type === 'delta') {
+    msg.added.forEach(conn => connections.set(conn.id, conn));
+    msg.removed.forEach(id => connections.delete(id));
   }
+  cleared.forEach(id => { if (!connections.has(id) && !(frozen && frozen.has(id))) cleared.delete(id); });
+  if (!frozen) render();
 }
 
 connect();
 
 // ── Controls ──────────────────────────────────────────────────────────────
 document.getElementById('btn-pause').addEventListener('click', function () {
-  paused = !paused;
-  this.textContent = paused ? '▶ Resume' : '⏸ Pause';
-  this.classList.toggle('active', paused);
+  frozen = frozen ? null : new Map(connections);
+  this.textContent = frozen ? '▶ Resume' : '⏸ Pause';
+  this.classList.toggle('active', !!frozen);
+  render();
 });
 
-document.getElementById('btn-clear').addEventListener('click', clearAll);
+document.getElementById('btn-clear').addEventListener('click', () => {
+  [...connections.keys(), ...(frozen || new Map()).keys()].forEach(id => cleared.add(id));
+  [...connLayers.keys()].forEach(removeConn);
+  renderPanel();
+});
 
-document.getElementById('filter-text').addEventListener('input', () => {
-  // Re-apply filter: remove non-matching, keep matching
-  connLayers.forEach((layer, id) => {
-    if (!matchesFilter(layer.data)) {
-      removeConn(id);
-    }
-  });
-});
-document.getElementById('filter-proto').addEventListener('change', () => {
-  connLayers.forEach((layer, id) => {
-    if (!matchesFilter(layer.data)) {
-      removeConn(id);
-    }
-  });
-});
+document.getElementById('filter-text').addEventListener('input', render);
+document.getElementById('filter-proto').addEventListener('change', render);
 </script>
 </body>
 </html>

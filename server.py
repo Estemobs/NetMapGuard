@@ -24,6 +24,8 @@ logger = logging.getLogger(__name__)
 # ---------------------------------------------------------------------------
 
 _clients: Set[WebSocket] = set()
+# Connections open right now, by id: what a client needs when it connects.
+_current: Dict[str, dict] = {}
 _POLL_INTERVAL = 2.0  # seconds between connection polls
 
 # When packaged with PyInstaller, bundled data (static/) is extracted to
@@ -53,13 +55,14 @@ async def health() -> dict:
 @app.websocket("/ws")
 async def websocket_endpoint(websocket: WebSocket) -> None:
     await websocket.accept()
-    _clients.add(websocket)
-    logger.info("Client connected: %s (total %d)", websocket.client, len(_clients))
+    logger.info("Client connected: %s (total %d)", websocket.client, len(_clients) + 1)
     try:
-        # Send the current local location immediately on connect
+        # Everything known so far; the changes then come from the broadcaster. Nothing may be
+        # awaited between building this message and registering the client, or it could miss one.
         local = _cached_local or {"ip": "unknown", "lat": 0.0, "lon": 0.0, "city": "", "country": ""}
-        await websocket.send_text(json.dumps({"type": "local", "local": local}))
-        # Then wait for disconnect (all state updates come via the broadcaster)
+        snapshot = json.dumps({"type": "snapshot", "connections": list(_current.values()), "local": local})
+        _clients.add(websocket)
+        await websocket.send_text(snapshot)
         while True:
             try:
                 # Listen for client msg with 10s timeout 
@@ -97,14 +100,13 @@ async def _broadcast(message: dict) -> None:
 
 async def poll_loop() -> None:
     """Background task: poll connections and broadcast updates every POLL_INTERVAL seconds."""
-    global _cached_local
+    global _cached_local, _current
 
     # Resolve local location once (may block briefly)
     logger.info("Resolving local machine location …")
     _cached_local = await asyncio.to_thread(get_my_location)
     logger.info("Local location: %s", _cached_local)
 
-    prev_ids: Set[str] = set()
     geo_failures = 0
 
     while True:
@@ -134,10 +136,9 @@ async def poll_loop() -> None:
                     geo_failures += 1
                     continue
 
-            current_ids = {e["id"] for e in enriched}
-
-            added = [e for e in enriched if e["id"] not in prev_ids]
-            removed_ids = list(prev_ids - current_ids)
+            previous, _current = _current, {e["id"]: e for e in enriched}
+            added = [e for e in enriched if previous.get(e["id"]) != e]  # new or changed
+            removed_ids = [conn_id for conn_id in previous if conn_id not in _current]
 
             if added or removed_ids:
                 logger.info("Broadcasting: +%d, -%d connections", len(added), len(removed_ids))
@@ -153,8 +154,6 @@ async def poll_loop() -> None:
             if geo_failures > 0:
                 logger.warning("Had %d geolocation failures this cycle", geo_failures)
                 geo_failures = 0
-
-            prev_ids = current_ids
 
         except Exception as e:
             logger.exception("Error in poll_loop: %s", e)
