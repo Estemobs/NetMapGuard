@@ -124,6 +124,9 @@ def main() -> None:
     parser.add_argument("--no-browser", action="store_true", help="Do not open browser automatically")
     parser.add_argument("--poll-interval", type=float, default=2.0,
                         help="Connection poll interval in seconds (default: 2)")
+    parser.add_argument("--allow-origin", action="append", default=[], metavar="URL",
+                        help="Also accept the page opened from this address, such as "
+                             "https://map.example.org (can be repeated)")
     args = parser.parse_args()
 
     # 0.0.0.0 means "listen on every interface" — it isn't a valid address
@@ -144,6 +147,7 @@ def main() -> None:
     # Allow overriding the poll interval
     import server as _srv
     _srv._POLL_INTERVAL = args.poll_interval
+    _srv._ALLOWED_ORIGINS = {origin.rstrip("/").lower() for origin in args.allow_origin}
 
     logger.info("Starting NetMapGuard at %s", url)
 

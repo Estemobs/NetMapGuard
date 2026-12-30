@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import asyncio
+import ipaddress
 import json
 import logging
 import os
 import pathlib
 import sys
 from typing import Dict, Set
+from urllib.parse import urlsplit
 
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse, HTMLResponse
@@ -27,6 +29,8 @@ _clients: Set[WebSocket] = set()
 # Connections open right now, by id: what a client needs when it connects.
 _current: Dict[str, dict] = {}
 _POLL_INTERVAL = 2.0  # seconds between connection polls
+# Extra addresses the page may be opened from, such as "https://map.example.org"
+_ALLOWED_ORIGINS: Set[str] = set()
 
 # When packaged with PyInstaller, bundled data (static/) is extracted to
 # sys._MEIPASS rather than sitting next to this file.
@@ -52,8 +56,39 @@ async def health() -> dict:
     return {"status": "ok"}
 
 
+def _is_local_name(host: str) -> bool:
+    """True for names that a website cannot register: IP addresses, "my-pc", "my-pc.local"."""
+    try:
+        ipaddress.ip_address(host)
+        return True
+    except ValueError:
+        return "." not in host or host.endswith(".local")
+
+
+def _origin_allowed(origin: str | None, host: str | None) -> bool:
+    """Browsers let any site open a WebSocket here: only accept the page served by this app.
+
+    Comparing Origin with Host is not enough: a site can point its own domain name at this
+    machine, and both headers then carry that name. Such names have to be listed explicitly.
+    """
+    if origin is None:
+        return True  # not a browser
+    if origin.lower() in _ALLOWED_ORIGINS:
+        return True
+    try:
+        parts = urlsplit(origin.lower())
+        return bool(parts.hostname) and parts.netloc == (host or "").lower() and _is_local_name(parts.hostname)
+    except ValueError:
+        return False
+
+
 @app.websocket("/ws")
 async def websocket_endpoint(websocket: WebSocket) -> None:
+    origin = websocket.headers.get("origin")
+    if not _origin_allowed(origin, websocket.headers.get("host")):
+        logger.warning("Refused a connection from %r; use --allow-origin if this is your own address", origin)
+        await websocket.close(code=1008)
+        return
     await websocket.accept()
     logger.info("Client connected: %s (total %d)", websocket.client, len(_clients) + 1)
     try:

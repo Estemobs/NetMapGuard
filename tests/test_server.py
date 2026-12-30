@@ -7,6 +7,7 @@ import time
 
 import pytest
 import uvicorn
+from websockets.exceptions import InvalidStatus
 from websockets.sync.client import connect
 
 import server
@@ -66,3 +67,31 @@ def test_late_client_gets_the_open_connections_then_the_changes(live):
             assert message["type"] == "delta"
             assert [c["id"] for c in message["added"]] == ["c3"]
             assert message["removed"] == ["c1"]
+
+
+@pytest.mark.parametrize("origin, host, allowed", [
+    (None, "127.0.0.1:8888", True),
+    ("http://127.0.0.1:8888", "127.0.0.1:8888", True),
+    ("http://[::1]:8888", "[::1]:8888", True),
+    ("http://localhost:8888", "localhost:8888", True),
+    ("http://My-PC.local:8888", "my-pc.local:8888", True),
+    ("https://map.example.org", "map.example.org", True),  # allowed below
+    ("https://evil.example", "127.0.0.1:8888", False),
+    ("http://127.0.0.1:3000", "127.0.0.1:8888", False),  # another local app
+    ("http://evil.example:8888", "evil.example:8888", False),  # its name points here
+    ("null", "127.0.0.1:8888", False),
+    ("http://[", "127.0.0.1:8888", False),
+    ("", "", False),
+])
+def test_origin_allowed(monkeypatch, origin, host, allowed):
+    monkeypatch.setattr(server, "_ALLOWED_ORIGINS", {"https://map.example.org"})
+    assert server._origin_allowed(origin, host) is allowed
+
+
+def test_websocket_refuses_another_site(live):
+    _, address = live
+    with connect(f"ws://{address}/ws", origin=f"http://{address}") as ws:
+        assert _read(ws)["type"] == "snapshot"
+    with pytest.raises(InvalidStatus) as refused:
+        connect(f"ws://{address}/ws", origin="https://evil.example")
+    assert refused.value.response.status_code == 403
