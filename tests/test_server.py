@@ -30,7 +30,9 @@ def live(monkeypatch):
     monkeypatch.setattr(server, "_POLL_INTERVAL", 0.05)
     monkeypatch.setattr(server, "_current", {})
     monkeypatch.setattr(server, "get_connections", lambda: list(connections))
-    monkeypatch.setattr(server, "geolocate", lambda ip: GEO)
+    monkeypatch.setattr(server, "_cached_local", None)
+    monkeypatch.setattr(server, "refresh", lambda ips: None)
+    monkeypatch.setattr(server, "known", lambda ip: GEO)
     monkeypatch.setattr(server, "get_my_location", lambda: {"ip": "203.0.113.1", "lat": 48.8, "lon": 2.3})
 
     with socket.socket() as sock:
@@ -67,6 +69,25 @@ def test_late_client_gets_the_open_connections_then_the_changes(live):
             assert message["type"] == "delta"
             assert [c["id"] for c in message["added"]] == ["c3"]
             assert message["removed"] == ["c1"]
+
+
+def test_connections_are_listed_before_their_position_is_known(live, monkeypatch):
+    connections, address = live
+    answered = threading.Event()
+    monkeypatch.setattr(server, "_LOOKUP_WAIT", 0.05)
+    monkeypatch.setattr(server, "refresh", lambda ips: answered.wait(5))
+    monkeypatch.setattr(server, "known", lambda ip: GEO if answered.is_set() else None)
+    with connect(f"ws://{address}/ws") as ws:
+        _read(ws)
+        connections.append(_conn(3))
+        message = _read(ws)
+        while "c3" not in [c["id"] for c in message["added"]]:
+            message = _read(ws)
+        assert [c["geo"] for c in message["added"] if c["id"] == "c3"] == [None]
+
+        answered.set()
+        message = _read(ws)
+        assert {c["id"]: c["geo"] for c in message["added"]} == {"c1": GEO, "c2": GEO, "c3": GEO}
 
 
 @pytest.mark.parametrize("origin, host, allowed", [

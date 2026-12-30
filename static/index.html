@@ -202,7 +202,8 @@ let frozen = null;
 // Connections hidden with the Clear button until they close
 const cleared = new Set();
 
-// What is drawn: connId -> { data, line, dstMarker, lastSeen, fadingSince }
+// What is drawn: connId -> { data, ends, line, dstMarker, lastSeen, fadingSince }
+// line and dstMarker are null while a position is unknown
 const connLayers = new Map();
 
 const FADE_MS = 3000;  // time a closed connection takes to disappear
@@ -268,54 +269,59 @@ function popupContent(conn) {
 
 // ── Render the connections ────────────────────────────────────────────────
 function drawConn(conn) {
-  const color = riskColor(conn);
+  const src = localGeo && [localGeo.lat, localGeo.lon];
+  const dst = conn.geo && [conn.geo.lat, conn.geo.lon];
+  const ends = JSON.stringify([src, dst]);
   const layer = connLayers.get(conn.id);
-  if (layer) {
+  if (layer && layer.ends === ends) {
     layer.data = conn;
     if (layer.fadingSince) {
       layer.fadingSince = 0;
-      layer.line.setStyle({ opacity: 0.85 });
-      layer.dstMarker.setOpacity(1);
+      setOpacity(layer, 1);
     }
     return;
   }
+  removeConn(conn.id);  // a position is now known, or has changed
 
-  const src = [localGeo.lat, localGeo.lon];
-  const dst = [conn.geo.lat, conn.geo.lon];
+  const color = riskColor(conn);
 
   // Animated dashed polyline
-  const line = L.polyline([src, dst], {
+  const line = src && dst ? L.polyline([src, dst], {
     color,
     weight: 2,
     opacity: 0.85,
     dashArray: '10 6',
     className: 'beam-active',
-  }).addTo(map);
+  }).addTo(map) : null;
 
   // Destination marker
-  const dstMarker = L.marker(dst, { icon: makeRemoteIcon(color) })
+  const dstMarker = dst ? L.marker(dst, { icon: makeRemoteIcon(color) })
     .bindPopup(() => popupContent(connLayers.get(conn.id).data))
-    .addTo(map);
+    .addTo(map) : null;
 
-  connLayers.set(conn.id, { data: conn, line, dstMarker, lastSeen: Date.now(), fadingSince: 0 });
+  const lastSeen = layer ? layer.lastSeen : Date.now();
+  connLayers.set(conn.id, { data: conn, ends, line, dstMarker, lastSeen, fadingSince: 0 });
+}
+
+function setOpacity(layer, opacity) {
+  if (layer.line) layer.line.setStyle({ opacity: 0.85 * opacity });
+  if (layer.dstMarker) layer.dstMarker.setOpacity(opacity);
 }
 
 function removeConn(id) {
   const layer = connLayers.get(id);
   if (!layer) return;
-  map.removeLayer(layer.line);
-  map.removeLayer(layer.dstMarker);
+  if (layer.line) map.removeLayer(layer.line);
+  if (layer.dstMarker) map.removeLayer(layer.dstMarker);
   connLayers.delete(id);
 }
 
 // Brings the map in line with the open connections, the filters and the Clear button.
 function render() {
   const open = frozen || connections;
-  if (localGeo) {
-    open.forEach((conn, id) => {
-      if (conn.geo && !cleared.has(id) && matchesFilter(conn)) drawConn(conn);
-    });
-  }
+  open.forEach((conn, id) => {
+    if (!cleared.has(id) && matchesFilter(conn)) drawConn(conn);
+  });
   connLayers.forEach((layer, id) => {
     if (cleared.has(id) || !matchesFilter(layer.data)) removeConn(id);
     else if (!open.has(id) && !layer.fadingSince) layer.fadingSince = Date.now();
@@ -334,8 +340,7 @@ setInterval(() => {
       removeConn(id);
       return;
     }
-    layer.line.setStyle({ opacity: 0.85 * left });
-    layer.dstMarker.setOpacity(left);
+    setOpacity(layer, left);
   });
   if (changed) renderPanel();
 }, 500);
@@ -354,7 +359,7 @@ function renderPanel() {
     div.className = 'conn-item' + (layer.fadingSince ? ' fading' : '');
     div.innerHTML = `
       <div class="conn-ip">${c.remote_ip}</div>
-      <div class="conn-geo">${g.city || ''}${g.city && g.country ? ', ' : ''}${g.country || ''}</div>
+      <div class="conn-geo">${c.geo ? '' : 'Unknown location'}${g.city || ''}${g.city && g.country ? ', ' : ''}${g.country || ''}</div>
       <div class="conn-geo">${g.org || ''}</div>
       <div>
         <span class="conn-proc">${c.process || '—'}</span>
@@ -411,7 +416,7 @@ function handleMessage(msg) {
 
   // Update local marker
   const loc = msg.local;
-  if (loc && loc.lat != null && !(loc.lat === 0 && loc.lon === 0)) {
+  if (loc) {
     localGeo = loc;
     if (localMarker) map.removeLayer(localMarker);
     localMarker = L.marker([loc.lat, loc.lon], { icon: makeLocalIcon() })

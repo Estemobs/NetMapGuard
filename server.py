@@ -17,7 +17,7 @@ from fastapi.responses import FileResponse, HTMLResponse
 from fastapi.staticfiles import StaticFiles
 
 from capture import get_connections
-from enrich import geolocate, get_my_location
+from enrich import get_my_location, known, refresh
 
 logger = logging.getLogger(__name__)
 
@@ -29,6 +29,7 @@ _clients: Set[WebSocket] = set()
 # Connections open right now, by id: what a client needs when it connects.
 _current: Dict[str, dict] = {}
 _POLL_INTERVAL = 2.0  # seconds between connection polls
+_LOOKUP_WAIT = 1.5  # seconds given to the geolocation before sending the list without it
 # Extra addresses the page may be opened from, such as "https://map.example.org"
 _ALLOWED_ORIGINS: Set[str] = set()
 
@@ -94,8 +95,7 @@ async def websocket_endpoint(websocket: WebSocket) -> None:
     try:
         # Everything known so far; the changes then come from the broadcaster. Nothing may be
         # awaited between building this message and registering the client, or it could miss one.
-        local = _cached_local or {"ip": "unknown", "lat": 0.0, "lon": 0.0, "city": "", "country": ""}
-        snapshot = json.dumps({"type": "snapshot", "connections": list(_current.values()), "local": local})
+        snapshot = json.dumps({"type": "snapshot", "connections": list(_current.values()), "local": _cached_local})
         _clients.add(websocket)
         await websocket.send_text(snapshot)
         while True:
@@ -133,49 +133,46 @@ async def _broadcast(message: dict) -> None:
     _clients.difference_update(dead)
 
 
+def _look_up(ips: Set[str]) -> None:
+    """Ask the network for the missing positions, this machine's included."""
+    global _cached_local
+    refresh(ips)
+    if _cached_local is None:
+        _cached_local = get_my_location()
+        if _cached_local:
+            logger.info("Local location: %s", _cached_local)
+
+
 async def poll_loop() -> None:
     """Background task: poll connections and broadcast updates every POLL_INTERVAL seconds."""
-    global _cached_local, _current
+    global _current
 
-    # Resolve local location once (may block briefly)
-    logger.info("Resolving local machine location …")
-    _cached_local = await asyncio.to_thread(get_my_location)
-    logger.info("Local location: %s", _cached_local)
-
-    geo_failures = 0
+    lookup: asyncio.Task | None = None
+    sent_local: dict | None = None
 
     while True:
         try:
             connections_raw = await asyncio.to_thread(get_connections)
             logger.debug("Polled %d raw connections", len(connections_raw))
 
-            # Enrich each connection with geo data (cached after first call)
-            enriched = []
-            for conn in connections_raw:
-                try:
-                    geo = await asyncio.wait_for(
-                        asyncio.to_thread(geolocate, conn.remote_ip),
-                        timeout=1.5  # Max 1.5s per IP
-                    )
-                    if geo is None:
-                        continue  # skip IPs we can't locate
-                    entry = conn.to_dict()
-                    entry["geo"] = geo
-                    enriched.append(entry)
-                except asyncio.TimeoutError:
-                    logger.debug("Timeout geolocating IP: %s", conn.remote_ip)
-                    geo_failures += 1
-                    continue
-                except Exception as e:
-                    logger.debug("Error geolocating %s: %s", conn.remote_ip, e)
-                    geo_failures += 1
-                    continue
+            # A slow or missing network must not hold back the list: after a short wait, the
+            # connections go out without their position, which follows in a later update.
+            ips = {conn.remote_ip for conn in connections_raw}
+            if lookup is None or lookup.done():
+                lookup = asyncio.create_task(asyncio.to_thread(_look_up, ips))
+            await asyncio.wait({lookup}, timeout=_LOOKUP_WAIT)
+            if lookup.done() and lookup.exception():
+                logger.warning("Geolocation failed: %r", lookup.exception())
+
+            positions = await asyncio.to_thread(lambda: {ip: known(ip) for ip in ips})
+            enriched = [{**conn.to_dict(), "geo": positions[conn.remote_ip]} for conn in connections_raw]
 
             previous, _current = _current, {e["id"]: e for e in enriched}
             added = [e for e in enriched if previous.get(e["id"]) != e]  # new or changed
             removed_ids = [conn_id for conn_id in previous if conn_id not in _current]
 
-            if added or removed_ids:
+            if added or removed_ids or sent_local != _cached_local:
+                sent_local = _cached_local
                 logger.info("Broadcasting: +%d, -%d connections", len(added), len(removed_ids))
                 await _broadcast(
                     {
@@ -185,10 +182,6 @@ async def poll_loop() -> None:
                         "local": _cached_local,
                     }
                 )
-
-            if geo_failures > 0:
-                logger.warning("Had %d geolocation failures this cycle", geo_failures)
-                geo_failures = 0
 
         except Exception as e:
             logger.exception("Error in poll_loop: %s", e)
