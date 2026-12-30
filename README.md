@@ -188,14 +188,15 @@ The executable is written to `dist/netmapguard` (`dist/netmapguard.exe` on Windo
 
 ## Privacy note
 
-Remote IP geolocation requests are sent to **ip-api.com** (free tier, no account needed, up to 45 req/min). Results are cached for 1 hour. No traffic payload or personal data is sent externally.
+Remote IP geolocation requests are sent to **ip-api.com** (free tier, no account needed), grouped by up to 100 addresses and at most 15 requests a minute. Results are cached for 1 hour. No traffic payload or personal data is sent externally.
 
 ---
 
 ## Geolocation cache & offline fallback
 
-- **Persistent cache** — Lookups are cached in a local SQLite database (`.cache/geo_cache.sqlite3`), not just in memory. Restarting NetMapGuard no longer re-burns your ip-api.com quota for IPs you've already resolved; entries expire after 1 hour like before.
-- **Local GeoLite2 fallback** — If ip-api.com is unreachable or you hit its 45 req/min rate limit (common on a machine with many active connections), NetMapGuard can fall back to a local [MaxMind GeoLite2](https://dev.maxmind.com/geoip/geolite2-free-geolocation-data) City database so the map keeps working, even offline.
+- **Persistent cache** — Lookups are cached in a local SQLite database (`.cache/geo_cache.sqlite3`), not just in memory. Restarting NetMapGuard no longer re-burns your ip-api.com quota for IPs you've already resolved; after 1 hour an address is looked up again, and the old position stays in use until the new one arrives.
+- **Failed lookups** — If ip-api.com does not answer, NetMapGuard tries again after 5 seconds, then waits longer each time, up to 5 minutes; if it asks to slow down, NetMapGuard waits for as long as it says. Meanwhile, connections without a position are still listed in the sidebar as "Unknown location".
+- **Local GeoLite2 fallback** — If ip-api.com is unreachable or you hit its rate limit, NetMapGuard can fall back to a local [MaxMind GeoLite2](https://dev.maxmind.com/geoip/geolite2-free-geolocation-data) City database so the map keeps working, even offline.
 
   To enable it:
   1. Create a free MaxMind account and download `GeoLite2-City.mmdb`.

@@ -12,7 +12,7 @@ import sqlite3
 import sys
 import threading
 import time
-from typing import Dict, Optional, Tuple
+from typing import Dict, Iterable, Optional, Tuple
 
 import requests
 
@@ -21,7 +21,10 @@ logger = logging.getLogger(__name__)
 _CACHE: Dict[str, Tuple[float, Optional[dict]]] = {}
 _CACHE_TTL = 3600  # seconds – 1 hour
 
-_GEO_URL = "http://ip-api.com/json/{ip}?fields=status,lat,lon,city,country,org,as,query"
+# https://ip-api.com/docs/api:batch
+_BATCH_URL = "http://ip-api.com/batch?fields=status,lat,lon,city,country,org,as,query"
+_BATCH_SIZE = 100  # addresses per request, set by the provider
+_BATCH_INTERVAL = 4  # seconds between requests: the provider allows 15 a minute
 _MY_GEO_URL = "http://ip-api.com/json/?fields=status,lat,lon,city,country,query"
 
 _SESSION = requests.Session()
@@ -29,7 +32,7 @@ _SESSION.headers.update({"User-Agent": "NetMapGuard/2.1.6"})
 
 # ---------------------------------------------------------------------------
 # Persistent cache (SQLite) – survives restarts so we don't re-burn the
-# ip-api.com free-tier quota (45 req/min) every time NetMapGuard is launched.
+# ip-api.com free-tier quota every time NetMapGuard is launched.
 # ---------------------------------------------------------------------------
 
 
@@ -62,16 +65,18 @@ def _db_connect() -> sqlite3.Connection:
 _DB = _db_connect()
 
 
-def _db_get(ip: str) -> Optional[Tuple[float, Optional[dict]]]:
+def _db_get(ip: str) -> Optional[Tuple[float, dict]]:
     with _DB_LOCK:
         row = _DB.execute("SELECT data, ts FROM geo_cache WHERE ip = ?", (ip,)).fetchone()
     if row is None:
         return None
     data_json, ts = row
-    return ts, json.loads(data_json)
+    data = json.loads(data_json)
+    # Older versions also saved failed lookups, as null
+    return (ts, data) if data else None
 
 
-def _db_set(ip: str, result: Optional[dict], ts: float) -> None:
+def _db_set(ip: str, result: dict, ts: float) -> None:
     with _DB_LOCK:
         _DB.execute(
             "INSERT OR REPLACE INTO geo_cache (ip, data, ts) VALUES (?, ?, ?)",
@@ -162,86 +167,140 @@ def _geolocate_local(ip: str) -> Optional[dict]:
     }
 
 
-def _fetch_geo(url: str) -> Optional[dict]:
+class _Limiter:
+    """Says when the next request may be sent; the delay doubles after each failure."""
+
+    FIRST_DELAY = 5
+    MAX_DELAY = 300
+
+    def __init__(self) -> None:
+        self.reset()
+
+    def reset(self) -> None:
+        self._delay = 0
+        self._next = 0.0
+
+    def ready(self) -> bool:
+        return time.monotonic() >= self._next
+
+    def wait(self, seconds: float) -> None:
+        self._next = max(self._next, time.monotonic() + seconds)
+
+    def failed(self) -> None:
+        self._delay = min(self._delay * 2 or self.FIRST_DELAY, self.MAX_DELAY)
+        self.wait(self._delay)
+
+    def succeeded(self) -> None:
+        self._delay = 0
+
+
+_batch_limiter = _Limiter()
+_my_location_limiter = _Limiter()
+
+
+def _request(limiter: _Limiter, method: str, url: str, **kwargs):
+    """Return the decoded JSON answer, or None if there is none or it is too early to ask."""
+    if not limiter.ready():
+        return None
     try:
-        resp = _SESSION.get(url, timeout=2)
+        resp = _SESSION.request(method, url, timeout=2, **kwargs)
+        if resp.status_code == 429 or resp.headers.get("X-Rl") == "0":
+            # Asking again before the end of the window can lead to a one-hour ban
+            limiter.wait(int(resp.headers.get("X-Ttl", 60)) + 1)
         resp.raise_for_status()
         data = resp.json()
-        if data.get("status") == "success":
-            return data
-    except requests.ConnectTimeout:
-        # Network timeout - likely due to firewall/DNS block
-        pass
-    except requests.ReadTimeout:
-        # Server timeout
-        pass
-    except requests.RequestException:
-        # Any other request error
-        pass
-    except Exception:
-        # JSON parsing or other errors
-        pass
-    return None
+    except Exception as e:
+        logger.debug("ip-api.com request failed: %s", type(e).__name__)
+        limiter.failed()
+        return None
+    return data
 
 
-def geolocate(ip: str) -> Optional[dict]:
-    """Return geolocation dict for *ip*, using a TTL cache backed by SQLite.
+def _cached(ip: str) -> Optional[Tuple[float, Optional[dict]]]:
+    if ip not in _CACHE:
+        persisted = _db_get(ip)
+        if persisted is None:
+            return None
+        _CACHE[ip] = persisted
+    return _CACHE[ip]
 
-    Falls back to a local GeoLite2 database (if configured) when ip-api.com
-    is unreachable or rate-limited.
 
-    Returns a dict with keys: lat, lon, city, country, org, asn, ip
-    or None if lookup failed.
+def refresh(ips: Iterable[str]) -> None:
+    """Look up the addresses that are not in the cache, or too old, in one request.
+
+    Does nothing while the provider must be left alone: call it again later. Addresses the
+    provider cannot locate are remembered in memory only; other failures are not remembered.
     """
     now = time.time()
+    wanted = []
+    for ip in dict.fromkeys(ips):
+        entry = _cached(ip)
+        if entry is None or now - entry[0] >= _CACHE_TTL:
+            wanted.append(ip)
+    wanted = wanted[:_BATCH_SIZE]
+    if not wanted:
+        return
 
-    if ip in _CACHE:
-        ts, cached = _CACHE[ip]
-        if now - ts < _CACHE_TTL:
-            return cached
-    else:
-        persisted = _db_get(ip)
-        if persisted is not None:
-            ts, cached = persisted
-            if now - ts < _CACHE_TTL:
-                _CACHE[ip] = (ts, cached)
-                return cached
+    rows = _request(_batch_limiter, "POST", _BATCH_URL, json=wanted)
+    if rows is None:
+        return
+    if not isinstance(rows, list):
+        _batch_limiter.failed()
+        return
+    _batch_limiter.succeeded()
+    _batch_limiter.wait(_BATCH_INTERVAL)
 
-    data = _fetch_geo(_GEO_URL.format(ip=ip))
-    result: Optional[dict] = None
-    if data:
+    found = {row.get("query"): row for row in rows if row.get("status") == "success"}
+    for ip in wanted:
+        row = found.get(ip)
+        if row is None:
+            _CACHE[ip] = (now, None)
+            continue
         result = {
-            "ip": data.get("query", ip),
-            "lat": data["lat"],
-            "lon": data["lon"],
-            "city": data.get("city", ""),
-            "country": data.get("country", ""),
-            "org": data.get("org", ""),
-            "asn": data.get("as", ""),
+            "ip": ip,
+            "lat": row["lat"],
+            "lon": row["lon"],
+            "city": row.get("city", ""),
+            "country": row.get("country", ""),
+            "org": row.get("org", ""),
+            "asn": row.get("as", ""),
         }
-    else:
-        result = _geolocate_local(ip)
-
-    _CACHE[ip] = (now, result)
-    _db_set(ip, result, now)
-    return result
+        _CACHE[ip] = (now, result)
+        _db_set(ip, result, now)
 
 
-def get_my_location() -> dict:
-    """Return approximate geolocation of this machine's public IP."""
-    data = _fetch_geo(_MY_GEO_URL)
-    if data:
-        return {
-            "ip": data.get("query", "unknown"),
-            "lat": data["lat"],
-            "lon": data["lon"],
-            "city": data.get("city", ""),
-            "country": data.get("country", ""),
-        }
-    return {"ip": "unknown", "lat": 0.0, "lon": 0.0, "city": "", "country": ""}
+def known(ip: str) -> Optional[dict]:
+    """Return what is known about *ip* without any network request, or None.
+
+    An old answer is better than none. Without one, the local GeoLite2 database is used,
+    if configured. Keys: lat, lon, city, country, org, asn, ip.
+    """
+    entry = _cached(ip)
+    if entry and entry[1]:
+        return entry[1]
+    return _geolocate_local(ip)
+
+
+def get_my_location() -> Optional[dict]:
+    """Return the approximate location of this machine's public IP, or None if not known yet."""
+    data = _request(_my_location_limiter, "GET", _MY_GEO_URL)
+    if data is None:
+        return None
+    if data.get("status") != "success":
+        _my_location_limiter.failed()
+        return None
+    return {
+        "ip": data.get("query", "unknown"),
+        "lat": data["lat"],
+        "lon": data["lon"],
+        "city": data.get("city", ""),
+        "country": data.get("country", ""),
+    }
 
 
 def clear_cache() -> None:
     """Clear the geolocation cache (in-memory and persistent), useful for testing."""
     _CACHE.clear()
     _db_clear()
+    _batch_limiter.reset()
+    _my_location_limiter.reset()
