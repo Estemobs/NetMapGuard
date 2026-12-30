@@ -227,6 +227,12 @@ function matchesFilter(conn) {
 }
 
 // ── Helpers ───────────────────────────────────────────────────────────────
+// Process names, places and the operator come from outside: never insert them as HTML.
+function esc(value) {
+  const entities = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' };
+  return String(value ?? '').replace(/[&<>"']/g, char => entities[char]);
+}
+
 function riskColor(conn) {
   const port = conn.remote_port;
   if (port === 443 || port === 80 || port === 8080) return '#3fb950';
@@ -259,12 +265,12 @@ function makeRemoteIcon(color) {
 
 function popupContent(conn) {
   const g = conn.geo || {};
-  return `<b style="color:#e3b341">${conn.remote_ip}</b><br/>
-          <span style="color:#79c0ff">${conn.proto} :${conn.remote_port}</span><br/>
-          ${g.city || ''}${g.city && g.country ? ', ' : ''}${g.country || ''}<br/>
-          ${g.org || ''}<br/>
-          ${g.asn || ''}<br/>
-          Process: <b style="color:#3fb950">${conn.process || '—'}</b>`;
+  return `<b style="color:#e3b341">${esc(conn.remote_ip)}</b><br/>
+          <span style="color:#79c0ff">${esc(conn.proto)} :${esc(conn.remote_port)}</span><br/>
+          ${esc(g.city)}${g.city && g.country ? ', ' : ''}${esc(g.country)}<br/>
+          ${esc(g.org)}<br/>
+          ${esc(g.asn)}<br/>
+          Process: <b style="color:#3fb950">${esc(conn.process || '—')}</b>`;
 }
 
 // ── Render the connections ────────────────────────────────────────────────
@@ -358,12 +364,12 @@ function renderPanel() {
     const div = document.createElement('div');
     div.className = 'conn-item' + (layer.fadingSince ? ' fading' : '');
     div.innerHTML = `
-      <div class="conn-ip">${c.remote_ip}</div>
-      <div class="conn-geo">${c.geo ? '' : 'Unknown location'}${g.city || ''}${g.city && g.country ? ', ' : ''}${g.country || ''}</div>
-      <div class="conn-geo">${g.org || ''}</div>
+      <div class="conn-ip">${esc(c.remote_ip)}</div>
+      <div class="conn-geo">${c.geo ? '' : 'Unknown location'}${esc(g.city)}${g.city && g.country ? ', ' : ''}${esc(g.country)}</div>
+      <div class="conn-geo">${esc(g.org)}</div>
       <div>
-        <span class="conn-proc">${c.process || '—'}</span>
-        <span class="conn-port"> ${c.proto}:${c.remote_port}</span>
+        <span class="conn-proc">${esc(c.process || '—')}</span>
+        <span class="conn-port"> ${esc(c.proto)}:${esc(c.remote_port)}</span>
       </div>`;
     div.addEventListener('click', () => {
       if (layer.dstMarker) {
@@ -420,7 +426,7 @@ function handleMessage(msg) {
     localGeo = loc;
     if (localMarker) map.removeLayer(localMarker);
     localMarker = L.marker([loc.lat, loc.lon], { icon: makeLocalIcon() })
-      .bindPopup(`<b>Your machine</b><br/>IP: ${loc.ip}<br/>${loc.city || ''}, ${loc.country || ''}`)
+      .bindPopup(`<b>Your machine</b><br/>IP: ${esc(loc.ip)}<br/>${esc(loc.city)}, ${esc(loc.country)}`)
       .addTo(map);
   }
 
