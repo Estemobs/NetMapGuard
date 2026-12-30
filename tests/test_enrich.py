@@ -171,6 +171,13 @@ class TestRefresh:
         assert self.calls == 2
         assert known("8.8.8.8")["city"] == "Mountain View"
 
+        self.now += enrich._Limiter.FIRST_DELAY
+        self.session.request.side_effect = None
+        self.session.request.return_value = _mock_response([{"status": "fail", "query": "8.8.8.8"}])
+        refresh(["8.8.8.8"])
+        assert self.calls == 3
+        assert known("8.8.8.8")["city"] == "Mountain View"
+
     def test_failures_saved_by_older_versions_are_ignored(self):
         enrich._db_set("8.8.8.8", None, self.now)
         self.session.request.return_value = _mock_response([_row("8.8.8.8")])

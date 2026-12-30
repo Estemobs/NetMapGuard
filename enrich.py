@@ -254,7 +254,8 @@ def refresh(ips: Iterable[str]) -> None:
     for ip in wanted:
         row = found.get(ip)
         if row is None:
-            _CACHE[ip] = (now, None)
+            old = _cached(ip)
+            _CACHE[ip] = (now, old[1] if old else None)
             continue
         result = {
             "ip": ip,
