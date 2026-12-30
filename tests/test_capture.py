@@ -112,14 +112,17 @@ class TestGetConnections:
             result = get_connections()
         assert result == []
 
-    def test_udp_proto_label(self):
-        conn = _make_sconn("8.8.8.8", 53, sock_type=2)
-        with patch("capture.psutil.net_connections", return_value=[conn]):
-            with patch("capture.psutil.Process") as mock_proc:
-                mock_proc.return_value.name.return_value = "systemd-resolve"
+    def test_lists_connected_udp_sockets(self):
+        """A real UDP socket: psutil gives it the status NONE."""
+        import os
+        import socket
+
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+            sock.connect(("127.0.0.1", 9))
+            with patch("capture.is_public_ip", return_value=True):
                 result = get_connections()
-        if result:
-            assert result[0].proto == "UDP"
+        mine = [c for c in result if c.pid == os.getpid() and c.proto == "UDP"]
+        assert [(c.remote_ip, c.remote_port) for c in mine] == [("127.0.0.1", 9)]
 
     def test_connection_id_format(self):
         conn = _make_sconn("8.8.8.8", 443, laddr_ip="10.0.0.5", laddr_port=60000)

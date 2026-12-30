@@ -81,9 +81,6 @@ def get_connections() -> List[Connection]:
         if not is_public_ip(remote_ip):
             continue
 
-        if conn.status not in ("ESTABLISHED", "SYN_SENT", "SYN_RECV", "CLOSE_WAIT"):
-            continue
-
         local_ip = conn.laddr.ip if conn.laddr else ""
         local_port = conn.laddr.port if conn.laddr else 0
 
@@ -93,6 +90,10 @@ def get_connections() -> List[Connection]:
         except AttributeError:
             proto = str(conn.type)
         proto = "TCP" if "STREAM" in proto else "UDP"
+
+        # UDP has no connection state: a remote address is all there is to check.
+        if proto == "TCP" and conn.status not in ("ESTABLISHED", "SYN_SENT", "SYN_RECV", "CLOSE_WAIT"):
+            continue
 
         conn_id = f"{local_ip}:{local_port}-{remote_ip}:{remote_port}-{proto}"
         if conn_id in seen_ids:

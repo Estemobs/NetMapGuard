@@ -110,6 +110,8 @@ python main.py
 | **macOS** | Same as Linux. Full process names visible only for your own processes unless run with `sudo`. |
 | **Windows** | No special permissions needed for standard TCP/UDP connections. Run as Administrator for complete process names. |
 
+**UDP**: only sockets connected to one remote address are listed (most QUIC / HTTP/3 clients on Linux and macOS, for example). An unconnected UDP socket has no remote address to show, and Windows never reports one.
+
 ---
 
 ## Architecture
