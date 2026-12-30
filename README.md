@@ -77,11 +77,17 @@ options:
   --port PORT           Bind port (default: 8888)
   --no-browser          Do not open browser automatically
   --poll-interval SEC   Connection poll interval in seconds (default: 2)
+  --allow-origin URL    Also accept the page opened from this address (can be repeated)
 ```
 
 Example – expose it on your local network so another device can view the map:
 ```bash
 netmapguard --host 0.0.0.0 --port 8888
+```
+
+The map works when it is opened by IP address, `localhost` or a local name (`my-pc`, `my-pc.local`). Other websites cannot read your connections. If you open it through a domain name, for example behind a reverse proxy, allow that address:
+```bash
+netmapguard --allow-origin https://map.example.org
 ```
 
 ---
